@@ -67,6 +67,7 @@ const schema = z.object({
 
 function buildEnv() {
   const raw = { ...process.env };
+  applyVercelDefaults(raw);
   const nodeEnv = raw.NODE_ENV ?? 'development';
   if (nodeEnv !== 'production') fillDevSecrets(raw);
 
@@ -85,6 +86,21 @@ function buildEnv() {
     if (env.DEMO_FEED_SECONDS > 0) fatal('DEMO_FEED_SECONDS must be 0 in production');
   }
   return Object.freeze(env);
+}
+
+/**
+ * On Vercel (System Environment Variables enabled) derive sensible defaults so only real secrets
+ * must be configured: production mode, proxy trust, and allowed origins = this deployment's URLs.
+ * Anything set explicitly in the dashboard always wins.
+ */
+function applyVercelDefaults(raw: Record<string, string | undefined>) {
+  if (raw.VERCEL !== '1') return;
+  raw.NODE_ENV ??= 'production';
+  raw.TRUST_PROXY ??= '1';
+  if (!raw.APP_ORIGINS) {
+    const hosts = [raw.VERCEL_PROJECT_PRODUCTION_URL, raw.VERCEL_BRANCH_URL, raw.VERCEL_URL].filter(Boolean) as string[];
+    if (hosts.length) raw.APP_ORIGINS = [...new Set(hosts)].map((h) => `https://${h}`).join(',');
+  }
 }
 
 function fatal(msg: string): never {
