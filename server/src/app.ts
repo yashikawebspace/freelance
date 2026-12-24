@@ -20,11 +20,10 @@ import { apiRouter } from './routes/api.routes.ts';
 import { authRouter } from './routes/auth.routes.ts';
 import { webhookRouter } from './routes/webhook.routes.ts';
 import { cronRouter } from './routes/cron.routes.ts';
+import { embeddedStatic, type EmbeddedBundle } from './lib/embeddedStatic.ts';
 
-/** Injected by scripts/build-vercel.mjs (esbuild `define`); undefined in dev and the regular build. */
-declare const __FOS_SPA_HTML__: string | undefined;
-
-export function createApp() {
+export function createApp(opts: { embedded?: EmbeddedBundle } = {}) {
+  const embedded = opts.embedded;
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', env.TRUST_PROXY);
@@ -58,19 +57,21 @@ export function createApp() {
   app.use('/api', requireAuth, apiRouter);
   app.use('/api', notFoundHandler);
 
-  // Vercel: static assets come from the CDN (public/); the SPA's index.html is embedded in the bundle at
-  // build time and served here, so every HTML response gets the strict CSP and security headers above.
-  if (typeof __FOS_SPA_HTML__ === 'string') {
-    const html = __FOS_SPA_HTML__;
+  // Vercel: the client build is embedded in the bundle. Static files are served (edge-cached), and
+  // every other route gets index.html — with the strict CSP and security headers above.
+  if (embedded) {
+    app.use(embeddedStatic(embedded));
+    // Missing hashed assets must 404 (never fall back to HTML).
+    app.get(/^\/assets\//, (_req, res) => res.status(404).type('text').send('Not found'));
     app.get(/^(?!\/api\/|\/socket\.io\/).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
-      res.type('html').send(html);
+      res.type('html').send(embedded.html);
     });
   }
 
   // Production: serve the built SPA from the same origin (cookies stay first-party, CSP 'self').
   const dist = resolve(SERVER_ROOT, '..', 'client', 'dist');
-  if (isProd && existsSync(dist) && typeof __FOS_SPA_HTML__ !== 'string') {
+  if (isProd && existsSync(dist) && !embedded) {
     app.use(
       '/assets',
       express.static(resolve(dist, 'assets'), { immutable: true, maxAge: '1y', index: false, fallthrough: false }),
