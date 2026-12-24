@@ -1,0 +1,177 @@
+import { useEffect, useState } from 'react';
+import { Alert, AlertTitle, Box, Button, Card, Chip, Grid, List, ListItem, ListItemText, Stack, TextField, Typography } from '@mui/material';
+import AutoAwesomeRounded from '@mui/icons-material/AutoAwesomeRounded';
+import EditNoteRounded from '@mui/icons-material/EditNoteRounded';
+import ShieldRounded from '@mui/icons-material/ShieldRounded';
+import { sowDraftSchema, type SowDraftDTO } from '@fos/shared';
+import { FormDialog } from '../kit/dialogs.tsx';
+import { useApiMutation } from '../../api/mutations.ts';
+import { api } from '../../lib/api.ts';
+import { formatUSD } from '../../lib/format.ts';
+import { optStr, validate, type FieldErrors } from '../../lib/forms.ts';
+import type { ContractPrefill } from './ContractFormModal.tsx';
+
+/** Transcript → AI SOW draft (not persisted) → "Use in new contract" prefills ContractFormModal. */
+export function SowDraftModal({ open, onClose, onApply }: { open: boolean; onClose: () => void; onApply: (p: ContractPrefill) => void }) {
+  const [transcript, setTranscript] = useState('');
+  const [projectTitle, setProjectTitle] = useState('');
+  const [budget, setBudget] = useState('');
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [draft, setDraft] = useState<SowDraftDTO | null>(null);
+
+  useEffect(() => {
+    if (open) setErrors({});
+  }, [open]);
+
+  const gen = useApiMutation((body: unknown) => api.post<SowDraftDTO>('/contracts/sow-draft', body), {
+    success: 'SOW draft generated',
+    onSuccess: setDraft,
+  });
+
+  const budgetNum = budget.trim() ? Number(budget.replace(/[,\s$]/g, '')) : undefined;
+
+  const generate = () => {
+    const body = { transcript, projectTitle: optStr(projectTitle), budgetHintUSD: budgetNum };
+    const v = validate(sowDraftSchema, body);
+    if (!v.ok) return setErrors(v.errors);
+    setErrors({});
+    gen.mutate(body);
+  };
+
+  const apply = () => {
+    if (!draft) return;
+    const totalCents = budgetNum ? Math.round(budgetNum * 100) : undefined;
+    onApply({
+      projectTitle: projectTitle || undefined,
+      sowScopeSummary: draft.sowScopeSummary + (draft.techStack.length ? `\n\nTech stack: ${draft.techStack.join(', ')}` : ''),
+      outOfScopeRules: draft.outOfScopeRules,
+      totalValueCents: totalCents,
+      milestones: draft.milestones.map((m) => ({
+        title: `${m.title}${m.percent ? ` (${m.percent}%)` : ''}`,
+        amount: totalCents ? ((totalCents * m.percent) / 100 / 100).toFixed(2) : '',
+        dueDate: '',
+        deliverables: m.deliverables.join('\n'),
+      })),
+    });
+    setDraft(null);
+    onClose();
+  };
+
+  return (
+    <FormDialog
+      open={open}
+      onClose={onClose}
+      maxWidth="md"
+      title={
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <AutoAwesomeRounded color="secondary" />
+          <span>AI statement-of-work generator</span>
+        </Stack>
+      }
+      description={
+        draft
+          ? undefined
+          : 'Paste the client chat or requirements. The AI drafts scope, milestones and out-of-scope clauses — nothing is saved until you create the contract.'
+      }
+      submitLabel={draft ? 'Use in new contract' : 'Generate SOW'}
+      submitColor="secondary"
+      onSubmit={draft ? apply : generate}
+      submitting={gen.isPending}
+      extraActions={
+        draft ? (
+          <Button startIcon={<EditNoteRounded />} color="inherit" onClick={() => setDraft(null)} sx={{ mr: 'auto' }}>
+            Edit input
+          </Button>
+        ) : undefined
+      }
+    >
+      {!draft ? (
+        <Grid container spacing={2}>
+          <Grid size={{ xs: 12, md: 6 }}>
+            <TextField label="Project title (optional)" value={projectTitle} onChange={(e) => setProjectTitle(e.target.value)} error={!!errors.projectTitle} helperText={errors.projectTitle} />
+          </Grid>
+          <Grid size={{ xs: 12, md: 6 }}>
+            <TextField
+              label="Budget hint (USD, optional)"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              error={!!errors.budgetHintUSD}
+              helperText={errors.budgetHintUSD ?? 'Used to split milestone amounts'}
+              slotProps={{ htmlInput: { inputMode: 'decimal' } }}
+            />
+          </Grid>
+          <Grid size={12}>
+            <TextField
+              label="Client transcript / requirements"
+              multiline
+              minRows={10}
+              maxRows={20}
+              autoFocus
+              value={transcript}
+              onChange={(e) => setTranscript(e.target.value)}
+              error={!!errors.transcript}
+              helperText={errors.transcript ?? `${transcript.length.toLocaleString()} / 50,000 characters`}
+            />
+          </Grid>
+        </Grid>
+      ) : (
+        <Stack spacing={2.5}>
+          <Chip size="small" color="secondary" variant="outlined" icon={<AutoAwesomeRounded />} label={`Generated by ${draft.provider}`} sx={{ alignSelf: 'flex-start' }} />
+          <Box>
+            <Typography variant="overline" color="primary">
+              Scope summary
+            </Typography>
+            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
+              {draft.sowScopeSummary}
+            </Typography>
+          </Box>
+          <Box>
+            <Typography variant="overline" color="primary">
+              Milestones
+            </Typography>
+            <Stack spacing={1.25} sx={{ mt: 0.5 }}>
+              {draft.milestones.map((m, i) => (
+                <Card key={i} sx={{ p: 2, boxShadow: 'none', bgcolor: 'background.default' }}>
+                  <Stack direction="row" spacing={2} sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                    <Typography variant="subtitle2">
+                      {i + 1}. {m.title}
+                    </Typography>
+                    <Typography variant="body2" color="text.secondary" className="tnum" sx={{ whiteSpace: 'nowrap' }}>
+                      {m.percent}%{budgetNum ? ` · ${formatUSD(Math.round(budgetNum * m.percent))}` : ''}
+                    </Typography>
+                  </Stack>
+                  {m.deliverables.length > 0 && (
+                    <List dense disablePadding sx={{ mt: 0.5 }}>
+                      {m.deliverables.map((d, j) => (
+                        <ListItem key={j} disableGutters sx={{ py: 0 }}>
+                          <ListItemText primary={`• ${d}`} slotProps={{ primary: { variant: 'body2', color: 'text.secondary' } }} />
+                        </ListItem>
+                      ))}
+                    </List>
+                  )}
+                </Card>
+              ))}
+            </Stack>
+          </Box>
+          {draft.outOfScopeRules.length > 0 && (
+            <Alert severity="warning" icon={<ShieldRounded />} variant="outlined">
+              <AlertTitle>Out-of-scope clauses</AlertTitle>
+              {draft.outOfScopeRules.map((r, i) => (
+                <Typography key={i} variant="body2">
+                  • {r}
+                </Typography>
+              ))}
+            </Alert>
+          )}
+          {draft.techStack.length > 0 && (
+            <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75 }}>
+              {draft.techStack.map((t) => (
+                <Chip key={t} size="small" label={t} variant="outlined" />
+              ))}
+            </Stack>
+          )}
+        </Stack>
+      )}
+    </FormDialog>
+  );
+}
