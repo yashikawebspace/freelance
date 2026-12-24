@@ -27,28 +27,29 @@ function every(name: string, ms: number, task: () => Promise<void>, runAtStart =
   timers.push(setInterval(run, ms).unref());
 }
 
-export function startScheduler() {
-  every(
-    'fx-sync',
-    6 * 3_600_000,
-    async () => {
-      const changed = await syncFxRate();
-      const owner = await findPrimaryOwnerId();
-      if (changed && owner) publish(owner, 'fx', 'updated');
-    },
-    true,
-  );
+/** FX rate sync — shared by the in-process scheduler and the Vercel Cron endpoint. */
+export async function runFxSync(): Promise<void> {
+  const changed = await syncFxRate();
+  const owner = await findPrimaryOwnerId();
+  if (changed && owner) publish(owner, 'fx', 'updated');
+}
 
-  every('invoice-overdue', 3_600_000, async () => {
-    const r = await Invoice.updateMany(
-      { invoiceType: 'FINAL_EXPORT_INVOICE', status: 'SENT', dueDate: { $lt: new Date() } },
-      { $set: { status: 'OVERDUE' } },
-    );
-    if (r.modifiedCount > 0) {
-      const owner = await findPrimaryOwnerId();
-      if (owner) publish(owner, 'invoice', 'updated');
-    }
-  }, true);
+/** Flag unpaid export invoices past their due date — shared by scheduler and cron. */
+export async function runOverdueCheck(): Promise<number> {
+  const r = await Invoice.updateMany(
+    { invoiceType: 'FINAL_EXPORT_INVOICE', status: 'SENT', dueDate: { $lt: new Date() } },
+    { $set: { status: 'OVERDUE' } },
+  );
+  if (r.modifiedCount > 0) {
+    const owner = await findPrimaryOwnerId();
+    if (owner) publish(owner, 'invoice', 'updated');
+  }
+  return r.modifiedCount;
+}
+
+export function startScheduler() {
+  every('fx-sync', 6 * 3_600_000, runFxSync, true);
+  every('invoice-overdue', 3_600_000, async () => void (await runOverdueCheck()), true);
 
   if (env.UPWORK_ACCESS_TOKEN) {
     every('upwork-poll', env.UPWORK_POLL_SECONDS * 1000, async () => {

@@ -60,6 +60,8 @@ const schema = z.object({
   UPWORK_ACCESS_TOKEN: optional,
   UPWORK_SEARCH_QUERY: z.string().default('MERN OR "Node.js" OR "AI agent" OR RAG'),
   UPWORK_POLL_SECONDS: z.coerce.number().int().min(30).max(3600).default(45),
+  // Vercel Cron bearer secret (generate with gen-secrets). Enables GET /api/cron/daily.
+  CRON_SECRET: optional,
   DEMO_FEED_SECONDS: z.coerce.number().int().min(0).max(86_400).default(0),
 });
 

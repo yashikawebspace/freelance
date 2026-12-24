@@ -19,6 +19,10 @@ import {
 import { apiRouter } from './routes/api.routes.ts';
 import { authRouter } from './routes/auth.routes.ts';
 import { webhookRouter } from './routes/webhook.routes.ts';
+import { cronRouter } from './routes/cron.routes.ts';
+
+/** Injected by scripts/build-vercel.mjs (esbuild `define`); undefined in dev and the regular build. */
+declare const __FOS_SPA_HTML__: string | undefined;
 
 export function createApp() {
   const app = express();
@@ -41,6 +45,7 @@ export function createApp() {
   app.use('/api', corsMiddleware, apiLimiter);
   // Webhooks verify signatures over the raw body, so they mount before the JSON parser and CSRF guard.
   app.use('/api', webhookRouter);
+  app.use('/api/cron', cronRouter);
 
   app.use('/api', express.json({ limit: '256kb', strict: true, type: 'application/json' }));
   app.use('/api', cookieParser());
@@ -53,9 +58,19 @@ export function createApp() {
   app.use('/api', requireAuth, apiRouter);
   app.use('/api', notFoundHandler);
 
+  // Vercel: static assets come from the CDN (public/); the SPA's index.html is embedded in the bundle at
+  // build time and served here, so every HTML response gets the strict CSP and security headers above.
+  if (typeof __FOS_SPA_HTML__ === 'string') {
+    const html = __FOS_SPA_HTML__;
+    app.get(/^(?!\/api\/|\/socket\.io\/).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.type('html').send(html);
+    });
+  }
+
   // Production: serve the built SPA from the same origin (cookies stay first-party, CSP 'self').
   const dist = resolve(SERVER_ROOT, '..', 'client', 'dist');
-  if (isProd && existsSync(dist)) {
+  if (isProd && existsSync(dist) && typeof __FOS_SPA_HTML__ !== 'string') {
     app.use(
       '/assets',
       express.static(resolve(dist, 'assets'), { immutable: true, maxAge: '1y', index: false, fallthrough: false }),
